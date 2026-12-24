@@ -4,7 +4,8 @@ KINGDOMS TCG DECK BUILDER — SOURCE GUIDE
 
 Single-file app for local use and embedding. Application logic and responsive
 styles remain bundled together. Live card metadata/rules are pulled from the
-GitHub kingdoms_card_data_txt folder at runtime; artwork keeps its existing URLs.
+GitHub kingdoms_card_data_md folder at runtime (Markdown, one file per card);
+artwork keeps its existing URLs.
 
 CSS CLEANUP (2026-09-18)
 Removed 523 superseded declarations, 132 empty rules, and 11
@@ -1549,16 +1550,29 @@ const CARD_IMAGE_IDS = {
    ============================================================================ */
 const CARD_RULE_TEXT = Object.create(null);
 
-const KINGDOMS_CARD_DATA_TXT = {
-  owner: "blakeentertainmentstudiosinc",
-  repo: "Odoo-embed",
+/* Card files live in the GitHub repository, one per card, written in Markdown:
+
+     # Card Name
+     - **ID:** card-id
+     - **Cost:** 3              (a field may be left blank)
+     ## Rules Text
+     [Guard]: *Reminder text in italics.* **Bold** works too.
+     ## Flavor Text
+     *"Quote."*
+
+   Until kingdoms_card_data_md exists in the repository, the older .txt folder
+   is read instead, so the page and the card files can be uploaded in any order. */
+const KINGDOMS_CARD_DATA = {
+  apiBaseUrl: "https://api.github.com/repos/blakeentertainmentstudiosinc/Odoo-embed/contents/",
+  rawBaseUrl: "https://raw.githubusercontent.com/blakeentertainmentstudiosinc/Odoo-embed/main/",
   branch: "main",
-  folder: "kingdoms_card_data_txt",
-  apiUrl: "https://api.github.com/repos/blakeentertainmentstudiosinc/Odoo-embed/contents/kingdoms_card_data_txt?ref=main",
-  rawBaseUrl: "https://raw.githubusercontent.com/blakeentertainmentstudiosinc/Odoo-embed/main/kingdoms_card_data_txt/"
+  sources: [
+    { folder: "kingdoms_card_data_md", extension: ".md", parse: parseCardMarkdown },
+    { folder: "kingdoms_card_data_txt", extension: ".txt", parse: parseCardTxt }
+  ]
 };
 
-const CARD_DATA_TXT_STATE = {
+const CARD_DATA_STATE = {
   ready: false,
   loading: false,
   failed: false,
@@ -1567,28 +1581,68 @@ const CARD_DATA_TXT_STATE = {
   error: null
 };
 
-function parseKingdomsCardDataTxt(rawText){
-  const source = String(rawText || '').replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '').replace(/(?:^|\n)Image ID:\s*.*(?=\n|$)/gi, '');
-  const rulesMatch = source.match(/(?:^|\n)Rules Text:\s*\n([\s\S]*)$/i);
-  const field = label => {
-    const m = source.match(new RegExp(`(?:^|\\n)${label}:\\s*(.*)$`, 'im'));
-    return m ? m[1].trim() : '';
-  };
-
+function cardRecordFromFields(fields, name, rules, flavor){
+  const field = label => fields[label] || '';
   return {
-    name: field('Name'),
-    id: field('ID'),
-    dataGroup: field('Data Group'),
-    cost: field('Cost'),
-    faction: field('Faction'),
-    type: field('Type'),
-    stats: field('Stats'),
-    imageUrl: field('Image URL'),
-    text: rulesMatch ? rulesMatch[1].trim() : ''
+    name: name || field('name'),
+    id: field('id'),
+    dataGroup: field('data group'),
+    cost: field('cost'),
+    faction: field('faction'),
+    type: field('type'),
+    stats: field('stats'),
+    imageUrl: field('image url'),
+    rules,
+    flavor
   };
 }
 
-function applyKingdomsTxtRecord(record){
+/* Fields are read one line at a time, so a blank value stays blank and can
+   never pick up the line after it. */
+function parseCardMarkdown(rawText){
+  const lines = String(rawText || '').replace(/^\uFEFF/, '').split(/\r\n?|\n/);
+  const fields = {};
+  const sections = {};
+  let name = '';
+  let section = null;
+
+  lines.forEach(line => {
+    const heading = line.match(/^(#{1,2})\s+(.*?)\s*$/);
+    if(heading && heading[1] === '##'){
+      section = heading[2].toLowerCase();
+      sections[section] = sections[section] || [];
+      return;
+    }
+    if(section){
+      sections[section].push(line);
+      return;
+    }
+    if(heading){
+      name = name || heading[2];
+      return;
+    }
+    const field = line.match(/^\s*[-*]\s+\*\*([^*:]+):\*\*(.*)$/);
+    if(field) fields[field[1].trim().toLowerCase()] = field[2].trim();
+  });
+
+  const sectionText = title => (sections[title] || []).join('\n').trim();
+  return cardRecordFromFields(fields, name, sectionText('rules text'), sectionText('flavor text'));
+}
+
+/* Older plain-text card files. Any asterisk in them is literal. */
+function parseCardTxt(rawText){
+  const lines = String(rawText || '').replace(/^\uFEFF/, '').split(/\r\n?|\n/);
+  const fields = {};
+  const rulesStart = lines.findIndex(line => /^Rules Text:\s*$/i.test(line));
+  (rulesStart < 0 ? lines : lines.slice(0, rulesStart)).forEach(line => {
+    const field = line.match(/^([A-Za-z ]+):(.*)$/);
+    if(field) fields[field[1].trim().toLowerCase()] = field[2].trim();
+  });
+  const rules = rulesStart < 0 ? '' : lines.slice(rulesStart + 1).join('\n').trim();
+  return cardRecordFromFields(fields, '', rules.replace(/[\\*]/g, '\\$&'), '');
+}
+
+function applyCardRecord(record){
   if(!record || !record.id) return false;
 
   const card =
@@ -1609,62 +1663,77 @@ function applyKingdomsTxtRecord(record){
     card.cost = Number.isFinite(parsedCost) ? parsedCost : record.cost;
   }
 
-
   if(record.imageUrl) CARD_IMAGE_URLS[record.id] = record.imageUrl;
 
-  CARD_RULE_TEXT[record.id] = record.text || '';
-  card.text = record.text || '';
+  // card.text stays plain for deck rules such as the Levy copy limit.
+  // richText and flavorText keep the Markdown and are only used for display.
+  card.richText = record.rules;
+  card.flavorText = record.flavor;
+  card.text = plainCardText(record.rules);
+  CARD_RULE_TEXT[record.id] = card.text;
 
   return true;
 }
 
-async function fetchKingdomsTxtDirectory(){
-  const response = await fetch(KINGDOMS_CARD_DATA_TXT.apiUrl, {
+/* Returns null when the folder is not in the repository. */
+async function fetchCardFileList(source){
+  const response = await fetch(`${KINGDOMS_CARD_DATA.apiBaseUrl}${source.folder}?ref=${KINGDOMS_CARD_DATA.branch}`, {
     headers: { Accept: 'application/vnd.github+json' },
     cache: 'no-store'
   });
-  if(!response.ok) throw new Error(`GitHub TXT directory request failed (${response.status})`);
+  if(response.status === 404) return null;
+  if(!response.ok) throw new Error(`GitHub card folder request failed (${response.status})`);
   const entries = await response.json();
-  if(!Array.isArray(entries)) throw new Error('GitHub TXT directory returned an unexpected response.');
-  return entries.filter(entry => entry && entry.type === 'file' && /\.txt$/i.test(entry.name || ''));
+  if(!Array.isArray(entries)) throw new Error('GitHub card folder returned an unexpected response.');
+  const files = entries.filter(entry =>
+    entry && entry.type === 'file' && String(entry.name || '').toLowerCase().endsWith(source.extension)
+  );
+  return files.length ? files : null;
 }
 
-async function fetchKingdomsTxtFile(entry){
+async function fetchCardFile(source, entry){
   const url = entry.download_url ||
-    (KINGDOMS_CARD_DATA_TXT.rawBaseUrl + encodeURIComponent(entry.name).replace(/%2F/gi, '/'));
-
+    `${KINGDOMS_CARD_DATA.rawBaseUrl}${source.folder}/${encodeURIComponent(entry.name)}`;
   const response = await fetch(url, { cache: 'no-store' });
   if(!response.ok) throw new Error(`${entry.name}: ${response.status}`);
   return response.text();
 }
 
-async function loadKingdomsCardDataFromTxt(){
-  if(CARD_DATA_TXT_STATE.promise) return CARD_DATA_TXT_STATE.promise;
+async function loadKingdomsCardData(){
+  if(CARD_DATA_STATE.promise) return CARD_DATA_STATE.promise;
 
-  CARD_DATA_TXT_STATE.loading = true;
-  CARD_DATA_TXT_STATE.failed = false;
-  CARD_DATA_TXT_STATE.error = null;
+  CARD_DATA_STATE.loading = true;
+  CARD_DATA_STATE.failed = false;
+  CARD_DATA_STATE.error = null;
 
-  CARD_DATA_TXT_STATE.promise = (async () => {
-    const entries = await fetchKingdomsTxtDirectory();
+  CARD_DATA_STATE.promise = (async () => {
+    let source = null;
+    let entries = null;
+    for(source of KINGDOMS_CARD_DATA.sources){
+      entries = await fetchCardFileList(source);
+      if(entries) break;
+    }
+    if(!entries) throw new Error('No card files were found in the GitHub repository.');
 
     const results = await Promise.allSettled(entries.map(async entry => {
-      const raw = await fetchKingdomsTxtFile(entry);
-      const record = parseKingdomsCardDataTxt(raw);
-      return applyKingdomsTxtRecord(record) ? record.id : null;
+      const record = source.parse(await fetchCardFile(source, entry));
+      if(applyCardRecord(record)) return record.id;
+      console.warn(`[Kingdoms card data] ${entry.name} does not match a card in the builder.`);
+      return null;
     }));
 
-    CARD_DATA_TXT_STATE.loadedCount = results.filter(result =>
+    CARD_DATA_STATE.loadedCount = results.filter(result =>
       result.status === 'fulfilled' && result.value
     ).length;
 
     const failures = results.filter(result => result.status === 'rejected');
-    if(failures.length && CARD_DATA_TXT_STATE.loadedCount === 0){
-      throw failures[0].reason || new Error('No TXT card data could be loaded.');
+    failures.forEach(failure => console.warn('[Kingdoms card data] A card file did not load:', failure.reason));
+    if(failures.length && CARD_DATA_STATE.loadedCount === 0){
+      throw failures[0].reason || new Error('No card data could be loaded.');
     }
 
-    CARD_DATA_TXT_STATE.ready = true;
-    CARD_DATA_TXT_STATE.loading = false;
+    CARD_DATA_STATE.ready = true;
+    CARD_DATA_STATE.loading = false;
 
     // ROYAL_OPTIONS was computed from CARDS earlier. Mutating CARDS preserves the
     // object references, so metadata/rules updates above are immediately visible.
@@ -1672,24 +1741,24 @@ async function loadKingdomsCardDataFromTxt(){
     try{
       if(typeof renderAll === 'function') renderAll();
     }catch(err){
-      console.warn('[Kingdoms TXT data] render refresh skipped:', err);
+      console.warn('[Kingdoms card data] render refresh skipped:', err);
     }
 
     document.dispatchEvent(new CustomEvent('kingdoms-card-data-ready', {
-      detail: { loadedCount: CARD_DATA_TXT_STATE.loadedCount, totalFiles: entries.length }
+      detail: { loadedCount: CARD_DATA_STATE.loadedCount, totalFiles: entries.length }
     }));
 
-    return CARD_DATA_TXT_STATE.loadedCount;
+    return CARD_DATA_STATE.loadedCount;
   })().catch(err => {
-    CARD_DATA_TXT_STATE.loading = false;
-    CARD_DATA_TXT_STATE.failed = true;
-    CARD_DATA_TXT_STATE.error = err;
-    CARD_DATA_TXT_STATE.promise = null;
-    console.error('[Kingdoms TXT data] Failed to load card data from GitHub:', err);
+    CARD_DATA_STATE.loading = false;
+    CARD_DATA_STATE.failed = true;
+    CARD_DATA_STATE.error = err;
+    CARD_DATA_STATE.promise = null;
+    console.error('[Kingdoms card data] Failed to load card data from GitHub:', err);
     return 0;
   });
 
-  return CARD_DATA_TXT_STATE.promise;
+  return CARD_DATA_STATE.promise;
 }
 
 CARD_RULE_TEXT["natural-terra"]="[Tax]: +1 Gold.";
@@ -1697,9 +1766,9 @@ const naturalTerraFallback = TERRA_CARDS.find(card => card.id === "natural-terra
 if(naturalTerraFallback) naturalTerraFallback.text = CARD_RULE_TEXT["natural-terra"];
 
 
-// Card records are populated from the TXT files in the GitHub repository.
+// Card records are populated from the card files in the GitHub repository.
 // Existing card objects are mutated in place so all current renderers keep working.
-loadKingdomsCardDataFromTxt();
+loadKingdomsCardData();
 
 
 // IMAGE-AUTHORITATIVE CARD DATA AUDIT
@@ -1709,61 +1778,6 @@ function cardRulesText(c){
   return (c && (c.text || CARD_RULE_TEXT[c.id])) || '';
 }
 
-
-function formatCardRulesText(text){
-  let value = String(text || '');
-
-  // Display-only Levy cleanup: keep the rules/source data intact, but hide
-  // Levy's side-deck reminder sentence anywhere card text is rendered.
-  value = value.replace(
-    /(\[\s*Levy\s*\]\s*:\s*A deck may contain up to 9 copies of this\.)\s*A side deck may have up to 15 cards with levy before they count towards its capacity\./gi,
-    '$1'
-  );
-
-  // If a keyword/label is written directly before a bullet, e.g.
-  // "Epic - • ...", "Fringe – • ...", or "Once Per Turn - • ...",
-  // start the new line at that keyword instead of at the bullet itself.
-  // A label is treated as one to four title-style words immediately before
-  // the dash/bullet pair.
-  value = value.replace(
-    /([^\r\n;:.!?])([ \t]+)(?=([A-Z][A-Za-z'’]*(?:[ \t]+[A-Z][A-Za-z'’]*){0,3})[ \t]*[-–—][ \t]*•)/g,
-    '$1\n'
-  );
-  value = value.replace(
-    /([;:.!?])([ \t]+)(?=([A-Z][A-Za-z'’]*(?:[ \t]+[A-Z][A-Za-z'’]*){0,3})[ \t]*[-–—][ \t]*•)/g,
-    '$1\n'
-  );
-
-  // Normalize authored bullets first. If a keyword/label immediately precedes
-  // the bullet, keep the bullet attached because the structural break belongs
-  // before the keyword instead. Otherwise the bullet itself owns the line break,
-  // even when that bullet item later contains a signed bracket effect.
-  value = value.replace(/•([^•\r\n]*)/g, (match, body, offset, source) => {
-    const before = source.slice(0, offset);
-    if (/(?:^|[\r\n])[A-Z][A-Za-z'’]*(?:[ \t]+[A-Z][A-Za-z'’]*){0,3}[ \t]*[-–—][ \t]*$/.test(before)) return match;
-    if (offset === 0 || source[offset - 1] === '\n' || source[offset - 1] === '\r') return match;
-    return '\n' + match;
-  });
-
-  // Signed bracket effects only count when the closing bracket is followed by
-  // a colon, e.g. +[1]:, -[3]:, + [2]:, or - [4]:. They get a new bulleted
-  // line only when they are NOT already inside an authored bullet item on the
-  // same rendered line. This prevents a bullet item containing +[...] / -[...]
-  // from receiving a second internal line break.
-  value = value.replace(/[+-][ \t]*\[[^\]\r\n]*\]:/g, (match, offset, source) => {
-    const lineStart = Math.max(source.lastIndexOf('\n', offset - 1), source.lastIndexOf('\r', offset - 1)) + 1;
-    const lineBefore = source.slice(lineStart, offset);
-    if (lineBefore.includes('•')) return match;
-    if (!lineBefore.trim()) return '• ' + match;
-    return '\n• ' + match;
-  });
-
-  return value
-    .replace(/[ \t]*\n[ \t]*/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
 function escapeHtml(value){
   return String(value == null ? '' : value)
     .replace(/&/g,'&amp;')
@@ -1771,6 +1785,47 @@ function escapeHtml(value){
     .replace(/>/g,'&gt;')
     .replace(/\"/g,'&quot;')
     .replace(/'/g,'&#39;');
+}
+
+/* Card text accepts *italic*, **bold** and ***both***. Write \* for a literal
+   asterisk. Line breaks and bullets show exactly as they are in the card file,
+   and any HTML in it is escaped. */
+const CARD_TEXT_MARKUP = [
+  [/\*\*\*(?=\S)([^*]*[^*\s])\*\*\*/g, '<strong><em>', '</em></strong>'],
+  [/\*\*(?=\S)((?:[^*]|\*(?!\*))*[^*\s]\*?)\*\*/g, '<strong>', '</strong>'],
+  [/\*(?=\S)([^*]*[^*\s])\*/g, '<em>', '</em>']
+];
+
+function convertCardMarkup(value, open, close){
+  let text = String(value || '').replace(/\\\*/g, '\uE000').replace(/\\\\/g, '\\');
+  CARD_TEXT_MARKUP.forEach(([pattern, openTag, closeTag]) => {
+    text = text.replace(pattern, (match, inner) => open(openTag) + inner + close(closeTag));
+  });
+  return text.replace(/\uE000/g, '*');
+}
+
+function plainCardText(value){
+  const none = () => '';
+  return convertCardMarkup(value, none, none);
+}
+
+function cardMarkupToHtml(value){
+  const keep = tag => tag;
+  return convertCardMarkup(escapeHtml(value), keep, keep);
+}
+
+function cardRulesHtml(card){
+  if(!card) return '';
+  return cardMarkupToHtml(card.richText || cardRulesText(card));
+}
+
+function cardFlavorHtml(card){
+  return card && card.flavorText ? cardMarkupToHtml(card.flavorText) : '';
+}
+
+/* "Bastion" and subtypes such as "Bastion - Fort". */
+function isBastionType(card){
+  return /^\s*bastion\b/i.test(String(card?.type || ''));
 }
 
 /* ============================================================================
@@ -2459,15 +2514,15 @@ function sanitizeCardDisplayText(value){
 function cardDisplayMetaParts(card){
   if(!card) return [];
   const parts = [];
-  const isBastion = BASTION_OPTIONS.some(b => b.id === card.id) || String(card.type || '').trim().toLowerCase() === 'bastion';
-  // Bastions use their own stats presentation. Keep cost/faction on the card
+  const isBastion = BASTION_OPTIONS.some(b => b.id === card.id) || isBastionType(card);
+  // Bastions show only their type and stats. Keep cost/faction on the card
   // object for deck legality and filtering, but do not print those fields in
   // inspector/tool-tip stats where they read as the stray "Cost Faction" line.
   if(!isBastion){
     if(card.cost !== '' && card.cost != null) parts.push('Cost ' + card.cost);
     if(card.faction) parts.push(card.faction);
-    if(card.type) parts.push(card.type);
   }
+  if(card.type) parts.push(card.type);
   if(card.stats) parts.push(card.stats);
   return [...new Set(parts
     .map(part => sanitizeCardDisplayText(part))
@@ -2489,14 +2544,19 @@ function openCardInspector(card){
   const name = document.getElementById('cardInspectorName');
   const meta = document.getElementById('cardInspectorMeta');
   const rules = document.getElementById('cardInspectorRules');
+  const flavor = document.getElementById('cardInspectorFlavor');
 
   name.textContent = card.name || 'Unnamed Card';
   const metaParts = cardDisplayMetaParts(card);
   meta.textContent = metaParts.join(' · ');
 
-  const rawRules = sanitizeCardDisplayText(formatCardRulesText(cardRulesText(card)));
-  rules.textContent = rawRules || 'No card text listed.';
-  rules.classList.toggle('inspector-unavailable', !rawRules);
+  const rulesHtml = cardRulesHtml(card);
+  rules.innerHTML = rulesHtml || 'No card text listed.';
+  rules.classList.toggle('inspector-unavailable', !rulesHtml);
+
+  const flavorHtml = cardFlavorHtml(card);
+  flavor.innerHTML = flavorHtml;
+  flavor.hidden = !flavorHtml;
 
   const url = cardInspectorImageUrl(card);
   if(url){
@@ -2581,13 +2641,14 @@ function renderStickyCardData(c, messages = [], variant = 'warning'){
   const tooltip = document.getElementById('cardHoverTooltip');
   if(!tooltip || !c) return;
 
-  const text = sanitizeCardDisplayText(formatCardRulesText(c ? cardRulesText(c) : ''));
+  const text = cardRulesHtml(c);
+  const flavor = cardFlavorHtml(c);
   const metaParts = cardDisplayMetaParts(c);
   const metaHtml = metaParts.length
     ? `<div class="hover-meta">${escapeHtml(metaParts.join(' · '))}</div>`
     : '';
   const rulesHtml = text
-    ? `<div class="hover-text">${escapeHtml(text)}</div>`
+    ? `<div class="hover-text">${text}</div>`
     : '<div class="hover-text hover-unavailable">No card text listed.</div>';
 
   tooltip.innerHTML = `
@@ -2598,6 +2659,7 @@ function renderStickyCardData(c, messages = [], variant = 'warning'){
         ${metaHtml}
         <div class="hover-rule-label">Card text</div>
         ${rulesHtml}
+        ${flavor ? `<div class="hover-flavor">${flavor}</div>` : ''}
       </div>
     </div>`;
   tooltip.classList.remove('touch-card-selected');
@@ -3470,7 +3532,7 @@ function deckThumbnail(card, count, kind = 'main', landscape = false, extraClass
      breakdown so the player can always see where every physical copy lives. */
   const shownCount = Math.max(0, Number(count) || 0);
   const isDeck = kind === 'main' || kind === 'side';
-  const isBastionCard = card?.type === 'Bastion' || kind === 'bastion';
+  const isBastionCard = isBastionType(card) || kind === 'bastion';
   const otherKind = kind === 'main' ? 'side' : 'main';
   const isPlaceholder = isDeck && shownCount === 0 && (state[otherKind][card.id] || 0) > 0;
   const splitBadge = isDeck && builderCopyBadgeIsSplit(card.id);
@@ -3620,7 +3682,7 @@ function renderDeckPanel(){
         <span class="deck-meta-chip deck-meta-unique">${visibleDeckUniqueText}</span>
       </div>
     </div>
-    ${entries.length ? `<div class="deck-thumbnail-grid main-deck-grid ${showingSideDeck ? 'side-deck-grid' : ''}">${entries.map(({card, count}) => deckThumbnail(card, count, visibleDeckKind, card.type === 'Bastion')).join('')}</div>` : `<div class="deck-thumbnail-empty">Add cards from the pool to build your ${showingSideDeck ? 'side deck' : 'main deck'}.</div>`}
+    ${entries.length ? `<div class="deck-thumbnail-grid main-deck-grid ${showingSideDeck ? 'side-deck-grid' : ''}">${entries.map(({card, count}) => deckThumbnail(card, count, visibleDeckKind, isBastionType(card))).join('')}</div>` : `<div class="deck-thumbnail-empty">Add cards from the pool to build your ${showingSideDeck ? 'side deck' : 'main deck'}.</div>`}
   `;
 
   const deckViewToggle = document.getElementById('deckViewToggle');
@@ -4856,6 +4918,7 @@ window.KB = { state, CARDS, ROYAL_OPTIONS, BASTION_OPTIONS, TERRA_CARDS, renderA
       <div id="cardInspectorMeta" class="card-inspector-meta"></div>
       <div class="card-inspector-rule-label">Card Text</div>
       <div id="cardInspectorRules" class="card-inspector-rules"></div>
+      <div id="cardInspectorFlavor" class="card-inspector-flavor" hidden></div>
     </div>
   </div>
 </div>
@@ -4981,6 +5044,30 @@ window.KB = { state, CARDS, ROYAL_OPTIONS, BASTION_OPTIONS, TERRA_CARDS, renderA
   white-space:pre-wrap;
   overflow-wrap:anywhere;
 }
+.card-inspector-flavor{
+  margin-top:1.3em;
+  padding-top:1.1em;
+  border-top:1px solid var(--profile-builder-line-soft);
+  color:var(--muted);
+  font-size:clamp(14px,1.35vw,18px);
+  line-height:1.55;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.card-inspector-flavor[hidden]{display:none;}
+/* Flavor text in the left card panel and in the mouse preview copied from it.
+   Sized in em so the panel's shrink-to-fit script scales it with the rules. */
+.hover-flavor{
+  margin-top:.55em;
+  padding-top:.55em;
+  border-top:1px solid rgba(197,173,133,.28);
+  color:#b9ab92;
+  font-size:.94em;
+  line-height:1.27;
+  white-space:pre-wrap;
+  overflow-wrap:break-word;
+}
+#mouseDisclaimerTooltip .hover-flavor{font-size:10.5px;line-height:1.34;}
 .card-inspector-rules.inspector-unavailable{color:var(--muted);font-style:italic;}
 body.card-inspector-open{overflow:hidden !important;}
 @media(max-width:760px){
@@ -11409,6 +11496,9 @@ body.v35-layout-locked .left-deck-rail #deckListMini > .deck-thumbnail-grid:not(
       }
     }
 
+    /* Round down: rounding up can push one more word onto a new line and cut
+       off the last line of the card. */
+    best=Math.max(minFont,Math.floor(best*100)/100);
     description.style.setProperty('--v78-sticky-fill-font',best.toFixed(2)+'px');
     description.style.fontSize=best.toFixed(2)+'px';
     description.dataset.fitFont=best.toFixed(2);
