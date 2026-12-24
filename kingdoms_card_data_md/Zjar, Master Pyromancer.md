@@ -5,7 +5,7 @@
 - **Cost:** 3
 - **Faction:** Blue
 - **Type:** Lord - Mythic Unit - Human Magi
-- **Stats:** 0/3
+- **Stats:** Morale 3
 - **Image ID:** 81
 - **Image URL:** https://raw.githubusercontent.com/blakeentertainmentstudiosinc/Odoo-embed/main/blue/Zjar%2C%20Master%20Pyromancer.jpg
 

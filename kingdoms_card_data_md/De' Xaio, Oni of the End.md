@@ -5,7 +5,7 @@
 - **Cost:** 4
 - **Faction:** Colourless
 - **Type:** Lord - Mythic Relic Unit - Golem Fiend
-- **Stats:** 4/4
+- **Stats:** Morale 4
 - **Image ID:**
 - **Image URL:** https://raw.githubusercontent.com/blakeentertainmentstudiosinc/Odoo-embed/main/colorless/De%E2%80%99%20Xaio%2C%20Oni%20of%20the%20End.jpg
 

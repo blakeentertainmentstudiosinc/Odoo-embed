@@ -5,7 +5,7 @@
 - **Cost:** 2
 - **Faction:** Blue
 - **Type:** Lord - Mythic Unit - Human Magi
-- **Stats:** 0/3
+- **Stats:** Morale 3
 - **Image ID:** 80
 - **Image URL:** https://raw.githubusercontent.com/blakeentertainmentstudiosinc/Odoo-embed/main/blue/Lord%20Xavi%2C%20Master%20of%20the%20Council.jpg
 
